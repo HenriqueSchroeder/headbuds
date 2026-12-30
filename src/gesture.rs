@@ -343,6 +343,21 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_pause_while_turned_away_does_not_split_a_look() {
+        let samples = recording::load("gestures");
+        let mount = Mount::default();
+        let mut detector = Detector::default();
+        let mut found = vec![];
+        for s in recording::between(&samples, 123.8, 125.6) {
+            let t = if s.t > 124.8 { s.t + 0.5 } else { s.t };
+            found.extend(detector.tick(t - 0.01, mount));
+            found.extend(detector.push(t, s.q, mount));
+        }
+        found.extend(detector.tick(127.0, mount));
+        assert_eq!(found, [Gesture::LookLeft]);
+    }
+
+    #[test]
     fn gestures_are_reported_promptly() {
         let (yes, no) = (delay(79.0, 82.0), delay(88.4, 90.2));
         assert!(yes <= 0.0 && no <= 0.0, "{yes:.2} {no:.2}");
