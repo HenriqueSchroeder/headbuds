@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>headbuds</title>
+<style>
+  body { margin: 0; height: 100vh; overflow: hidden; display: grid; grid-template-rows: auto 1fr auto;
+    background: #0a0a0a; color: #ededed; font: 15px system-ui; }
+  header, footer { display: flex; flex-wrap: wrap; gap: 12px 32px; align-items: center; padding: 16px 24px; }
+  canvas { width: 100%; height: 100%; min-height: 0; }
+  button { background: #ededed; color: #0a0a0a; border: 0; border-radius: 6px; padding: 9px 16px;
+    font: inherit; font-weight: 600; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #3b82f6; outline-offset: 2px; }
+  .label { display: block; color: #a1a1a1; }
+  .value { display: block; min-width: 12ch; font: 600 26px ui-monospace, monospace; }
+  #gesture { margin-left: auto; font-weight: 600; font-size: 20px; }
+</style>
+<header>
+  <button id="center">Centralizar (espaço)</button>
+  <span id="state" role="status">Conectando…</span>
+  <span id="gesture" role="status"></span>
+</header>
+<canvas id="view" aria-label="Desenho da cabeça, como num espelho"></canvas>
+<footer>
+  <div><span class="label">Virar</span><b class="value" id="yaw">–</b></div>
+  <div><span class="label">Altura</span><b class="value" id="pitch">–</b></div>
+  <div><span class="label">Inclinar</span><b class="value" id="roll">–</b></div>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+const canvas = $('view'), ctx = canvas.getContext('2d');
+
+const STATES = { idle: 'Ligando o sensor…', waiting: 'Fone não conectado neste computador' };
+const GESTURES = { yes: 'Sim', no: 'Não', tilt_left: 'Inclinou à esquerda', tilt_right: 'Inclinou à direita',
+  look_left: 'Olhou à esquerda', look_right: 'Olhou à direita' };
+
+let target = null, shown = null, arrivals = [], gestureTimer;
+
+const center = () => fetch('/center', { method: 'POST' });
+$('center').onclick = center;
+addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); center(); }
+});
+
+const degrees = (value, positive, negative) => {
+  const d = Math.round(value);
+  return Math.abs(d) < 2 ? '0°' : `${Math.abs(d)}° ${d > 0 ? positive : negative}`;
+};
+
+const events = new EventSource('/stream');
+events.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'pose') {
+    target = event.q;
+    shown ??= target;
+    arrivals.push(performance.now());
+    $('yaw').textContent = degrees(event.yaw, 'esquerda', 'direita');
+    $('pitch').textContent = degrees(event.pitch, 'baixo', 'cima');
+    $('roll').textContent = degrees(event.roll, 'direita', 'esquerda');
+  } else if (event.type === 'gesture') {
+    $('gesture').textContent = GESTURES[event.name];
+    clearTimeout(gestureTimer);
+    gestureTimer = setTimeout(() => $('gesture').textContent = '', 2500);
+  } else if (event.type === 'link' && event.state !== 'streaming') {
+    target = shown = null;
+    $('state').textContent = STATES[event.state];
+  }
+};
+events.onerror = () => {
+  target = shown = null;
+  $('state').textContent = 'Sem conexão com o headbuds, recarregue a página';
+};
+
+// Quaternions are [w, x, y, z]; the head frame is x forward, y left, z up.
+function rotate([w, x, y, z], [a, b, c]) {
+  const tx = 2 * (y * c - z * b), ty = 2 * (z * a - x * c), tz = 2 * (x * b - y * a);
+  return [a + w * tx + y * tz - z * ty, b + w * ty + z * tx - x * tz, c + w * tz + x * ty - y * tx];
+}
+
+const corners = [-1, 1].flatMap(x => [[-.8, -1.25], [.8, -1.25], [.8, 1.25], [-.8, 1.25]].map(([y, z]) => [x, y, z]));
+const FACE = 1;
+const sides = [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [2, 3, 7, 6], [1, 2, 6, 5], [0, 3, 7, 4]];
+
+function polyline(points) {
+  ctx.beginPath();
+  points.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo'](x, y));
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  const width = canvas.width = canvas.clientWidth * devicePixelRatio;
+  const height = canvas.height = canvas.clientHeight * devicePixelRatio;
+  if (!target) return;
+
+  const sign = shown.reduce((sum, v, i) => sum + v * target[i], 0) < 0 ? -1 : 1;
+  const mixed = shown.map((v, i) => v + (sign * target[i] - v) * .3);
+  shown = mixed.map(v => v / Math.hypot(...mixed));
+
+  const now = performance.now();
+  arrivals = arrivals.filter(t => now - t < 2000);
+  $('state').textContent = `${Math.round(arrivals.length / 2)} amostras/s`;
+
+  const scale = Math.min(width, height) * .24;
+  const project = point => {
+    const [x, y, z] = rotate(shown, point), perspective = 5 / (5 - x);
+    return [width / 2 - y * scale * perspective, height / 2 - z * scale * perspective, x];
+  };
+  const points = corners.map(project);
+  const depth = side => side.reduce((sum, i) => sum + points[i][2], 0);
+  for (const side of [...sides].sort((a, b) => depth(a) - depth(b))) {
+    const isFace = side === sides[FACE];
+    polyline(side.map(i => points[i]));
+    ctx.closePath();
+    ctx.fillStyle = isFace ? '#3b82f6' : '#262626';
+    ctx.strokeStyle = '#737373';
+    ctx.lineWidth = 2;
+    ctx.fill();
+    ctx.stroke();
+    if (!isFace) continue;
+    ctx.fillStyle = ctx.strokeStyle = '#fff';
+    for (const eye of [[1, -.35, .35], [1, .35, .35]]) {
+      const [x, y] = project(eye);
+      ctx.beginPath();
+      ctx.arc(x, y, scale * .1, 0, 7);
+      ctx.fill();
+    }
+    ctx.lineWidth = scale * .05;
+    polyline([[1, -.3, -.55], [1, 0, -.68], [1, .3, -.55]].map(project));
+    ctx.stroke();
+  }
+}
+draw();
+</script>
+</html>

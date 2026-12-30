@@ -29,6 +29,7 @@ systemctl --user enable --now headbuds
 | `headbuds watch` | print events, one JSON object per line |
 | `headbuds center` | make the current pose "straight ahead" |
 | `headbuds calibrate` | learn how the bud sits in the ear |
+| `headbuds web` | serve a page on 127.0.0.1:8765 that draws the head live |
 
 ## Socket
 

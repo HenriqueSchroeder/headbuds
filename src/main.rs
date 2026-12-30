@@ -11,6 +11,7 @@ mod protocol;
 #[cfg(test)]
 mod recording;
 mod server;
+mod web;
 
 use std::io::{self, ErrorKind, Write};
 use std::time::{Duration, Instant};
@@ -43,6 +44,11 @@ enum Command {
     Center,
     /// Aprende como o fone está encaixado na orelha
     Calibrate,
+    /// Abre uma página local que desenha a cabeça ao vivo
+    Web {
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+    },
 }
 
 fn main() -> Result<()> {
@@ -56,6 +62,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Calibrate => calibrate(),
+        Command::Web { port } => web::run(port),
     }
 }
 
