@@ -6,7 +6,17 @@ earbuds over Bluetooth and hands it to any program through a local socket.
 It reports orientation only (turn, look up or down, tilt), not position. The sensor is on only
 while a program is listening or a gesture is configured, and the buds' own settings are put back afterwards.
 
+![The live page showing a tilted head](docs/page.png)
+
+- **Tested only with the Buds4 Pro.** The Buds4 should speak the same protocol. Older models use a
+  different command to turn the sensor on and will not work without changes.
+- The effect on the earbuds' battery has not been measured.
+- Unofficial, and not affiliated with Samsung.
+
 ## Install
+
+Needs Linux with BlueZ and Rust 1.89 or newer.
+
 
 ```sh
 cargo install --locked --path .
@@ -90,3 +100,23 @@ toggles the current media player.
 
 `cargo test` runs the whole daemon against simulated buds that replay real recordings from
 `tests/fixtures`. No Bluetooth is needed.
+
+[docs/protocol.md](docs/protocol.md) explains the Bluetooth protocol and the math. To read the code,
+follow the data:
+
+| File | |
+| --- | --- |
+| `src/bluetooth.rs` | find the buds and open their channel |
+| `src/protocol.rs` | bytes to messages |
+| `src/link.rs` | turn the sensor on and off, reconnect, restore settings |
+| `src/pose.rs` | earbud orientation to head angles |
+| `src/gesture.rs` | motion to gestures |
+| `src/daemon.rs` | the hub that ties it together |
+| `src/server.rs`, `src/api.rs` | the socket and what travels on it |
+
+Gesture thresholds come from one person's recordings. To tune them, record yourself with
+`headbuds watch` and add the recording as a test.
+
+## License
+
+[MIT](LICENSE)

@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use zbus::blocking::{Connection, fdo::ObjectManagerProxy};
-use zbus::zvariant::OwnedValue;
+use zbus::Connection;
+use zbus::OwnedVariant;
+use zbus::fdo::ObjectManagerProxy;
 
 /// Bluetooth vendor and product id of the Buds4 Pro, the only model this was tested with.
 const BUDS4_PRO: &str = "bluetooth:v0075pA013";
@@ -61,16 +62,18 @@ impl fmt::Display for Address {
 /// Dialing a disconnected device would make BlueZ pull the buds away from the phone, so the
 /// connection state is always checked first.
 pub fn dial(wanted: Option<Address>) -> Result<Option<UnixStream>> {
-    let Some(address) = find_connected(wanted).context("asking BlueZ for connected devices")? else {
+    let Some(address) =
+        pollster::block_on(find_connected(wanted)).context("asking BlueZ for connected devices")?
+    else {
         return Ok(None);
     };
     let stream = connect(address).with_context(|| format!("opening channel {CHANNEL} on {address}"))?;
     Ok(Some(stream))
 }
 
-fn find_connected(wanted: Option<Address>) -> Result<Option<Address>> {
-    let bus = Connection::system()?;
-    let objects = ObjectManagerProxy::new(&bus, "org.bluez", "/")?.get_managed_objects()?;
+async fn find_connected(wanted: Option<Address>) -> Result<Option<Address>> {
+    let bus = Connection::system().await?;
+    let objects = ObjectManagerProxy::new(&bus, "org.bluez", "/").await?.get_managed_objects().await?;
     for interfaces in objects.values() {
         let Some(device) = interfaces.get("org.bluez.Device1") else { continue };
         if device.get("Connected").and_then(|v| v.downcast_ref::<bool>().ok()) != Some(true) {
@@ -88,7 +91,7 @@ fn find_connected(wanted: Option<Address>) -> Result<Option<Address>> {
     Ok(None)
 }
 
-fn text<'a>(device: &'a HashMap<String, OwnedValue>, key: &str) -> Option<&'a str> {
+fn text<'a>(device: &'a HashMap<String, OwnedVariant>, key: &str) -> Option<&'a str> {
     device.get(key)?.downcast_ref::<&str>().ok()
 }
 
