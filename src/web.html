@@ -30,7 +30,7 @@
 const $ = id => document.getElementById(id);
 const canvas = $('view'), ctx = canvas.getContext('2d');
 
-const STATES = { idle: 'Ligando o sensor…', waiting: 'Fone não conectado neste computador' };
+const STATES = { idle: 'Ligando o sensor…', waiting: 'Sem sinal: o fone está conectado neste computador e no ouvido?' };
 const GESTURES = { yes: 'Sim', no: 'Não', tilt_left: 'Inclinou à esquerda', tilt_right: 'Inclinou à direita',
   look_left: 'Olhou à esquerda', look_right: 'Olhou à direita' };
 

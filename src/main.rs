@@ -70,7 +70,7 @@ fn status() -> Result<()> {
     let status = Client::connect()?.request(Request::Status)?;
     let sensor = match status["link"].as_str() {
         Some("streaming") => "transmitindo",
-        Some("waiting") => "esperando o fone conectar neste computador",
+        Some("waiting") => "sem sinal, veja se o fone está conectado neste computador e no ouvido",
         _ => "desligado, ninguém está usando",
     };
     let calibration =
@@ -120,7 +120,7 @@ fn next_raw(client: &mut Client) -> Result<Quat> {
         match event["type"].as_str() {
             Some("pose") => return serde_json::from_value(event["raw"].clone()).context("pose inválida"),
             Some("link") if event["state"] == "waiting" => {
-                bail!("o fone não está conectado neste computador")
+                bail!("sem sinal do fone, veja se ele está conectado neste computador e no ouvido")
             }
             _ => {}
         }
