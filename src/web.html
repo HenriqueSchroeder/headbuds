@@ -98,7 +98,8 @@ function draw() {
 
   const now = performance.now();
   arrivals = arrivals.filter(t => now - t < 2000);
-  $('state').textContent = `${Math.round(arrivals.length / 2)} amostras/s`;
+  const rate = Math.round(arrivals.length / 2);
+  $('state').textContent = `${rate} ${rate === 1 ? 'amostra' : 'amostras'}/s`;
 
   const scale = Math.min(width, height) * .24;
   const project = point => {
