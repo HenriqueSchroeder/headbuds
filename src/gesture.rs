@@ -54,64 +54,90 @@ struct Sample {
 pub struct Detector {
     /// The last [`WINDOW`] while still, the whole burst while moving.
     samples: Vec<Sample>,
-    /// When motion was last seen, while in a burst.
-    last_motion: Option<f64>,
+    moving: bool,
+    /// This burst already gave its gesture.
+    reported: bool,
 }
 
 impl Detector {
     /// `t` is in seconds, from any fixed origin.
     pub fn push(&mut self, t: f64, q: Quat, mount: Mount) -> Option<Gesture> {
         // The buds go quiet when the head is still, so the burst may have ended before this sample.
-        let gesture = self.tick(t, mount);
+        let ended = self.tick(t, mount);
         self.samples.push(Sample { t, q });
-        let before = self.samples.iter().rev().find(|s| s.t <= t - WINDOW).or(self.samples.first());
-        if before.is_some_and(|s| s.q.angle_to(q) > MOTION) {
-            self.last_motion = Some(t);
-        } else if self.last_motion.is_none() {
-            let keep = self.samples.iter().rposition(|s| s.t <= t - WINDOW).unwrap_or(0);
-            self.samples.drain(..keep);
+        let recent = self.samples.iter().rposition(|s| s.t <= t - WINDOW).unwrap_or(0);
+        // Every recent sample counts: at the turning point of a nod the first and last are alike.
+        if self.samples[recent..].iter().any(|s| s.q.angle_to(q) > MOTION) {
+            self.moving = true;
+            return ended.or_else(|| self.report(repeated, mount));
         }
-        gesture
+        if self.moving {
+            return ended.or_else(|| self.finish(mount));
+        }
+        self.samples.drain(..recent);
+        ended
     }
 
-    /// Ends the burst once the head has been still for [`WINDOW`]. Call it between samples too.
+    /// Ends the burst when the buds went quiet for [`WINDOW`]. Call it between samples.
     pub fn tick(&mut self, t: f64, mount: Mount) -> Option<Gesture> {
-        let last_motion = self.last_motion.filter(|last| t - last > WINDOW)?;
-        self.last_motion = None;
-        let last = self.samples.last().copied();
-        let burst = std::mem::take(&mut self.samples);
-        self.samples.extend(last);
-        let end = burst.partition_point(|s| s.t <= last_motion);
-        classify(&burst[..end], mount)
+        let quiet = self.samples.last().is_some_and(|last| t - last.t > WINDOW);
+        if self.moving && quiet { self.finish(mount) } else { None }
     }
 
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+
+    fn finish(&mut self, mount: Mount) -> Option<Gesture> {
+        let gesture = self.report(|motion| repeated(motion).or_else(|| glance(motion)), mount);
+        self.samples.drain(..self.samples.len().saturating_sub(1));
+        self.moving = false;
+        self.reported = false;
+        gesture
+    }
+
+    fn report(&mut self, classify: fn(&Motion) -> Option<Gesture>, mount: Mount) -> Option<Gesture> {
+        let (first, last) = (self.samples.first()?, self.samples.last()?);
+        if self.reported || last.t - first.t > MAX_BURST {
+            return None;
+        }
+        let gesture = classify(&Motion::new(&self.samples, Reference::new(first.q, mount)));
+        self.reported = gesture.is_some();
+        gesture
+    }
 }
 
-fn classify(burst: &[Sample], mount: Mount) -> Option<Gesture> {
-    let (first, last) = (burst.first()?, burst.last()?);
-    if last.t - first.t > MAX_BURST {
-        return None;
-    }
-    let reference = Reference::new(first.q, mount);
-    let axis = |pick: fn(Angles) -> f64| {
-        Axis::new(burst.iter().map(|s| (s.t, pick(reference.angles(s.q)))).collect())
-    };
-    let (yaw, pitch, roll) = (axis(|a| a.yaw), axis(|a| a.pitch), axis(|a| a.roll));
+struct Motion {
+    yaw: Axis,
+    pitch: Axis,
+    roll: Axis,
+}
 
-    if pitch.dominates(&yaw, &roll) {
-        return pitch.is_rhythmic(MIN_NOD_SWINGS).then_some(Gesture::Yes);
+impl Motion {
+    fn new(burst: &[Sample], reference: Reference) -> Self {
+        let angles: Vec<_> = burst.iter().map(|s| (s.t, reference.angles(s.q))).collect();
+        let axis = |pick: fn(&Angles) -> f64| Axis::new(angles.iter().map(|(t, a)| (*t, pick(a))).collect());
+        Self { yaw: axis(|a| a.yaw), pitch: axis(|a| a.pitch), roll: axis(|a| a.roll) }
     }
-    if yaw.dominates(&pitch, &roll) {
-        if yaw.is_rhythmic(MIN_SHAKE_SWINGS) && yaw.balance() >= MIN_SHAKE_BALANCE {
-            return Some(Gesture::No);
-        }
+}
+
+/// Gestures made of repetition are certain before the head stops.
+fn repeated(Motion { yaw, pitch, roll }: &Motion) -> Option<Gesture> {
+    if pitch.dominates(yaw, roll) && pitch.is_rhythmic(MIN_NOD_SWINGS) {
+        return Some(Gesture::Yes);
+    }
+    let is_shake =
+        yaw.dominates(pitch, roll) && yaw.is_rhythmic(MIN_SHAKE_SWINGS) && yaw.balance() >= MIN_SHAKE_BALANCE;
+    is_shake.then_some(Gesture::No)
+}
+
+/// Gestures that go once and come back, only certain when nothing follows.
+fn glance(Motion { yaw, pitch, roll }: &Motion) -> Option<Gesture> {
+    if yaw.dominates(pitch, roll) {
         let peak = yaw.glance(MIN_LOOK)?;
         return Some(if peak > 0.0 { Gesture::LookLeft } else { Gesture::LookRight });
     }
-    if roll.dominates(&yaw, &pitch) {
+    if roll.dominates(yaw, pitch) {
         let peak = roll.glance(MIN_TILT)?;
         return Some(if peak > 0.0 { Gesture::TiltRight } else { Gesture::TiltLeft });
     }
@@ -223,8 +249,24 @@ mod tests {
 
     #[test]
     fn a_whole_session_yields_only_the_gestures_made() {
-        // Repeated tilts and looks without a pause count as fidgeting, so they yield nothing.
-        assert_eq!(names("gestures", 0.0, 231.0), [Gesture::Yes, Gesture::No]);
+        // When each one was made. Everything else in the recording is ordinary movement.
+        let made = [
+            (Gesture::Yes, 79.0, 86.5),
+            (Gesture::No, 88.0, 98.0),
+            (Gesture::TiltLeft, 98.0, 111.0),
+            (Gesture::TiltRight, 112.0, 123.5),
+            (Gesture::LookLeft, 123.5, 131.0),
+            (Gesture::LookRight, 132.0, 139.0),
+        ];
+        let found = detect("gestures", 0.0, 231.0);
+        for (t, gesture) in &found {
+            assert!(made.iter().any(|(g, from, to)| g == gesture && (from..=to).contains(&t)), "{found:.1?}");
+        }
+        // Tilts and looks were repeated without a pause, so not every one stands out.
+        for gesture in [Gesture::Yes, Gesture::No] {
+            assert_eq!(found.iter().filter(|(_, g)| *g == gesture).count(), 1, "{found:.1?}");
+        }
+        assert!(found.len() >= 6, "{found:.1?}");
         assert_eq!(names("axes", 0.0, 108.0), [Gesture::LookLeft; 3]);
     }
 
@@ -254,12 +296,39 @@ mod tests {
         let samples = recording::load("gestures");
         let mount = Mount::default();
         let mut detector = Detector::default();
-        let mut last = Sample { t: 0.0, q: recording::at(&samples, 79.0) };
-        for s in recording::between(&samples, 79.0, 82.0) {
+        let mut last = Sample { t: 0.0, q: recording::at(&samples, 112.7) };
+        for s in recording::between(&samples, 112.7, 115.1) {
             assert_eq!(detector.push(s.t, s.q, mount), None);
             last = Sample { t: s.t, q: s.q };
         }
-        assert_eq!(detector.push(last.t + 1.0, last.q, mount), Some(Gesture::Yes));
+        assert_eq!(detector.push(last.t + 1.0, last.q, mount), Some(Gesture::TiltRight));
         assert_eq!(detector.tick(last.t + 2.0, mount), None);
+    }
+
+    /// Seconds from the end of the motion to the gesture; negative while still moving.
+    fn delay(from: f64, to: f64) -> f64 {
+        let samples = recording::load("gestures");
+        let mount = Mount::default();
+        let mut detector = Detector::default();
+        let mut last = Sample { t: from - 1.0, q: recording::at(&samples, from) };
+        detector.push(last.t, last.q, mount);
+        for s in recording::between(&samples, from, to) {
+            last = Sample { t: s.t, q: s.q };
+            if detector.push(s.t, s.q, mount).is_some() {
+                return s.t - to;
+            }
+        }
+        let still = (1..80).map(|i| last.t + f64::from(i) * 0.025);
+        still.into_iter().find(|&t| detector.push(t, last.q, mount).is_some()).unwrap() - last.t
+    }
+
+    #[test]
+    fn gestures_are_reported_promptly() {
+        let (yes, no) = (delay(79.0, 82.0), delay(88.4, 90.2));
+        assert!(yes <= 0.0 && no <= 0.0, "{yes:.2} {no:.2}");
+        for (from, to) in [(112.7, 115.1), (123.8, 125.6), (132.3, 133.8)] {
+            let delay = delay(from, to);
+            assert!(delay <= WINDOW + 0.05, "{from}: {delay:.2}");
+        }
     }
 }

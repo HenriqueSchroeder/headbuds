@@ -65,7 +65,8 @@ Requests: `watch`, `center`, `status` and `calibrate`. Events after `watch`:
 | `tilt_left`, `tilt_right` | ear towards the shoulder (25° or more) and back within 3 s |
 | `look_left`, `look_right` | turn (35° or more) and back within 3 s |
 
-A gesture is reported about a third of a second after the head stops. Looking aside is something
+`yes` and `no` are reported while the head is still moving, the others about a third of a second
+after it stops. Looking aside is something
 people do all the time, for example at a second monitor, so think twice before tying a command to
 `look_*`.
 

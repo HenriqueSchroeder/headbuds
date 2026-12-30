@@ -1,19 +1,26 @@
 #!/bin/sh
-# Pauses what is playing, or resumes a paused player (MPRIS over D-Bus, no extra packages).
-# With -n, only prints the player it would use.
+# Pauses what is playing, or plays what is paused or stopped (MPRIS over D-Bus, no extra packages).
+# With -n, only prints what it would do.
 path=/org/mpris/MediaPlayer2
 interface=org.mpris.MediaPlayer2.Player
-paused=
+
+get() {
+    busctl --user get-property "$1" $path $interface "$2" 2>/dev/null
+}
+
+method=Play
 for player in $(busctl --user list --no-legend | awk '$1 ~ /^org\.mpris\.MediaPlayer2\./ { print $1 }'); do
-    case $(busctl --user get-property "$player" $path $interface PlaybackStatus 2>/dev/null) in
-        *Playing*) target=$player; break ;;
+    case $(get "$player" PlaybackStatus) in
+        *Playing*) playing=$player method=Pause; break ;;
         *Paused*) paused=${paused:-$player} ;;
+        # A video that reached its end is stopped; browsers with no media are too, but cannot play.
+        *Stopped*) [ "$(get "$player" CanPlay)" = "b true" ] && stopped=${stopped:-$player} ;;
     esac
 done
-target=${target:-$paused}
-if [ -z "$target" ]; then
-    echo "nothing is playing or paused" >&2
+player=${playing:-${paused:-$stopped}}
+if [ -z "$player" ]; then
+    echo "no media player to control" >&2
     exit 1
 fi
-[ "$1" = -n ] && echo "$target" && exit 0
-exec busctl --user call "$target" $path $interface PlayPause
+[ "$1" = -n ] && echo "$method $player" && exit 0
+exec busctl --user call "$player" $path $interface $method
