@@ -1,0 +1,19 @@
+#!/bin/sh
+# Pauses what is playing, or resumes a paused player (MPRIS over D-Bus, no extra packages).
+# With -n, only prints the player it would use.
+path=/org/mpris/MediaPlayer2
+interface=org.mpris.MediaPlayer2.Player
+paused=
+for player in $(busctl --user list --no-legend | awk '$1 ~ /^org\.mpris\.MediaPlayer2\./ { print $1 }'); do
+    case $(busctl --user get-property "$player" $path $interface PlaybackStatus 2>/dev/null) in
+        *Playing*) target=$player; break ;;
+        *Paused*) paused=${paused:-$player} ;;
+    esac
+done
+target=${target:-$paused}
+if [ -z "$target" ]; then
+    echo "nothing is playing or paused" >&2
+    exit 1
+fi
+[ "$1" = -n ] && echo "$target" && exit 0
+exec busctl --user call "$target" $path $interface PlayPause

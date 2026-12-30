@@ -1,8 +1,10 @@
+mod action;
 mod api;
 mod bluetooth;
 mod client;
 mod config;
 mod daemon;
+mod gesture;
 mod link;
 mod pose;
 mod protocol;
@@ -66,7 +68,8 @@ fn status() -> Result<()> {
     };
     let calibration =
         if status["calibrated"] == true { "feita" } else { "padrão (rode headbuds calibrate)" };
-    println!("sensor: {sensor}\nprogramas ouvindo: {}\ncalibração: {calibration}", status["watchers"]);
+    println!("sensor: {sensor}\nprogramas ouvindo: {}", status["watchers"]);
+    println!("gestos configurados: {}\ncalibração: {calibration}", status["gestures"]);
     Ok(())
 }
 

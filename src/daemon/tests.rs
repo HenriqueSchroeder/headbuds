@@ -27,6 +27,10 @@ struct Daemon {
 
 impl Daemon {
     fn start() -> Self {
+        Self::with(Actions::default())
+    }
+
+    fn with(actions: Actions) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let received = Received::default();
         let (events, inbox) = channel();
@@ -40,7 +44,7 @@ impl Daemon {
         };
         let sender = events.clone();
         let path = socket.clone();
-        let thread = thread::spawn(move || serve(&path, calibration, dial, sender, &inbox));
+        let thread = thread::spawn(move || serve(&path, calibration, actions, dial, sender, &inbox));
         wait_for(|| socket.exists());
         Self { dir, events, received, thread: Some(thread) }
     }
@@ -259,4 +263,58 @@ fn a_stale_socket_is_replaced() {
     drop(server::bind(&path).unwrap());
     assert!(path.exists());
     assert!(server::bind(&path).is_ok());
+}
+
+fn yes(argv: &[&str]) -> Actions {
+    let argv: Vec<String> = argv.iter().map(ToString::to_string).collect();
+    Actions::new(HashMap::from([(Gesture::Yes, argv.try_into().unwrap())]))
+}
+
+#[test]
+fn a_configured_gesture_keeps_the_sensor_on_without_watchers() {
+    let daemon = Daemon::with(yes(&["true"]));
+    wait_for(|| daemon.saw(ATTACH));
+    assert!(!daemon.saw(DETACH));
+}
+
+#[test]
+fn a_recorded_nod_is_announced_and_runs_its_command_literally() {
+    let dir = tempfile::tempdir().unwrap();
+    // Would be two files, or an expansion, if a shell were involved.
+    let file = dir.path().join("a b; $HOME");
+    let actions = yes(&["touch", file.to_str().unwrap()]);
+    let mut hub = Hub::new(Arc::new(Demand::new()), None, dir.path().join("c"), actions);
+    let (outbox, queue) = std::sync::mpsc::sync_channel(4096);
+    hub.on_client(1, ClientEvent::Opened(outbox));
+    hub.on_client(1, ClientEvent::Request(Ok(Request::Watch)));
+
+    let samples = recording::load("gestures");
+    for s in recording::between(&samples, 78.0, 82.0) {
+        hub.on_orientation(s.t, s.q);
+    }
+    hub.on_tick(83.0);
+    hub.on_tick(84.0);
+
+    let gestures: Vec<_> = queue.try_iter().filter(|line| line.contains("gesture")).collect();
+    assert_eq!(gestures.len(), 1);
+    assert_eq!(&*gestures[0], "{\"type\":\"gesture\",\"name\":\"yes\"}\n");
+    wait_for(|| file.exists());
+}
+
+#[test]
+fn a_slow_command_does_not_pile_up_and_a_missing_one_is_harmless() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let actions = yes(&["sh", "-c", "echo x >> \"$0\"; sleep 0.3", log.to_str().unwrap()]);
+    for _ in 0..5 {
+        actions.run(Gesture::Yes);
+    }
+    actions.run(Gesture::No);
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "x\n");
+
+    let missing = yes(&["/does/not/exist"]);
+    missing.run(Gesture::Yes);
+    thread::sleep(Duration::from_millis(50));
+    missing.run(Gesture::Yes);
 }
