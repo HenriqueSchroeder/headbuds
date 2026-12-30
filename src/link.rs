@@ -24,7 +24,7 @@ const SILENCE: Duration = Duration::from_secs(5);
 pub enum LinkState {
     /// Nobody needs the sensor.
     Idle,
-    /// The buds are not connected to this computer, or refused the channel.
+    /// The buds are away, refused the channel or stopped sending.
     Waiting,
     Streaming,
 }

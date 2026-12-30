@@ -22,6 +22,11 @@ impl Client {
         Ok(Self { lines: BufReader::new(stream.try_clone()?).lines(), stream })
     }
 
+    /// A second handle to the connection, to hang up from another thread.
+    pub fn stream(&self) -> Result<UnixStream> {
+        Ok(self.stream.try_clone()?)
+    }
+
     pub fn send(&mut self, request: Request) -> Result<()> {
         let mut line = serde_json::to_string(&request)?;
         line.push('\n');

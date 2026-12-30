@@ -29,6 +29,7 @@ systemctl --user enable --now headbuds
 | `headbuds watch` | print events, one JSON object per line |
 | `headbuds center` | make the current pose "straight ahead" |
 | `headbuds calibrate` | learn how the bud sits in the ear |
+| `headbuds web` | serve a page on 127.0.0.1:8765 that draws the head live |
 
 ## Socket
 
@@ -51,7 +52,7 @@ Requests: `watch`, `center`, `status` and `calibrate`. Events after `watch`:
   towards the right ear.
 - `q` is the same rotation as a `[w, x, y, z]` quaternion (x forward, y left, z up), and `raw` is
   what the buds sent.
-- `state` is `idle`, `waiting` (buds not connected here) or `streaming`.
+- `state` is `idle`, `waiting` (no signal from the buds) or `streaming`.
 - Samples arrive at up to about 40 Hz while the head moves and once per second while it is still.
 - A client that falls about six seconds behind is disconnected.
 

@@ -11,6 +11,7 @@ mod protocol;
 #[cfg(test)]
 mod recording;
 mod server;
+mod web;
 
 use std::io::{self, ErrorKind, Write};
 use std::time::{Duration, Instant};
@@ -43,6 +44,11 @@ enum Command {
     Center,
     /// Aprende como o fone está encaixado na orelha
     Calibrate,
+    /// Abre uma página local que desenha a cabeça ao vivo
+    Web {
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+    },
 }
 
 fn main() -> Result<()> {
@@ -56,6 +62,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Calibrate => calibrate(),
+        Command::Web { port } => web::run(port),
     }
 }
 
@@ -63,7 +70,7 @@ fn status() -> Result<()> {
     let status = Client::connect()?.request(Request::Status)?;
     let sensor = match status["link"].as_str() {
         Some("streaming") => "transmitindo",
-        Some("waiting") => "esperando o fone conectar neste computador",
+        Some("waiting") => "sem sinal, veja se o fone está conectado neste computador e no ouvido",
         _ => "desligado, ninguém está usando",
     };
     let calibration =
@@ -113,7 +120,7 @@ fn next_raw(client: &mut Client) -> Result<Quat> {
         match event["type"].as_str() {
             Some("pose") => return serde_json::from_value(event["raw"].clone()).context("pose inválida"),
             Some("link") if event["state"] == "waiting" => {
-                bail!("o fone não está conectado neste computador")
+                bail!("sem sinal do fone, veja se ele está conectado neste computador e no ouvido")
             }
             _ => {}
         }
