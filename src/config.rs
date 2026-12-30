@@ -1,5 +1,6 @@
 //! User configuration and the files the daemon owns.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::io::ErrorKind;
@@ -8,7 +9,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::action::Argv;
 use crate::bluetooth::Address;
+use crate::gesture::Gesture;
 use crate::pose::Mount;
 
 #[derive(Debug, Default, Deserialize)]
@@ -16,6 +19,9 @@ use crate::pose::Mount;
 pub struct Config {
     /// Only needed to pick one of several buds, or to try a model other than the Buds4 Pro.
     pub address: Option<Address>,
+    /// What each gesture runs. Any entry keeps the sensor on while the buds are connected.
+    #[serde(default)]
+    pub gestures: HashMap<Gesture, Argv>,
 }
 
 impl Config {
@@ -70,4 +76,38 @@ fn xdg(variable: &str, fallback: &str) -> Result<PathBuf> {
         return Ok(dir);
     }
     Ok(PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(fallback))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_gestures_and_address() {
+        let config: Config = toml::from_str(
+            r#"
+            address = "AA:BB:CC:DD:EE:FF"
+            [gestures]
+            yes = ["notify-send", "sim"]
+            tilt_left = ["true"]
+            "#,
+        )
+        .unwrap();
+        assert!(config.address.is_some());
+        assert_eq!(config.gestures.len(), 2);
+    }
+
+    #[test]
+    fn refuses_mistakes_instead_of_ignoring_them() {
+        for bad in [
+            "adress = 'AA:BB:CC:DD:EE:FF'",
+            "address = 'nope'",
+            "[gestures]\nyess = ['true']",
+            "[gestures]\nyes = []",
+            "[gestures]\nyes = ['']",
+            "[gestures]\nyes = 'rm -rf /'",
+        ] {
+            assert!(toml::from_str::<Config>(bad).is_err(), "{bad}");
+        }
+    }
 }

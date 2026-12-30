@@ -1,0 +1,14 @@
+[Unit]
+Description=Head tracking for Galaxy Buds
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.cargo/bin/headbuds daemon
+Restart=on-failure
+RestartSec=5
+# Programs started by a gesture outlive a restart of the daemon.
+KillMode=process
+
+[Install]
+WantedBy=graphical-session.target

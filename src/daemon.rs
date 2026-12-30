@@ -5,23 +5,30 @@ use std::fs;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+use crate::action::Actions;
 use crate::api::{Message, Request};
 use crate::bluetooth;
 use crate::config::{self, Config};
+use crate::gesture::{Detector, Gesture};
 use crate::link::{self, Demand, LinkEvent, LinkState};
 use crate::pose::{Mount, Quat, Reference};
 use crate::server::{self, ClientEvent, ClientId, Outbox};
 
+/// How often to check whether a gesture ended while the buds are quiet.
+const TICK: Duration = Duration::from_millis(100);
+
 enum Event {
     Client(ClientId, ClientEvent),
     Link(LinkEvent),
+    Tick,
     Shutdown,
 }
 
@@ -36,12 +43,14 @@ pub fn run() -> Result<()> {
         }
     });
     let dial = move || bluetooth::dial(config.address);
-    serve(&config::socket_path()?, config::calibration_path()?, dial, events, &inbox)
+    let actions = Actions::new(config.gestures);
+    serve(&config::socket_path()?, config::calibration_path()?, actions, dial, events, &inbox)
 }
 
 fn serve(
     socket: &Path,
     calibration: PathBuf,
+    actions: Actions,
     dial: impl FnMut() -> Result<Option<UnixStream>> + Send + 'static,
     events: Sender<Event>,
     inbox: &Receiver<Event>,
@@ -65,19 +74,13 @@ fn serve(
         })
     };
 
-    let mut hub = Hub {
-        clients: HashMap::new(),
-        demand: demand.clone(),
-        link: LinkState::Idle,
-        mount,
-        calibration,
-        latest: None,
-        reference: None,
-    };
-    for event in inbox {
-        match event {
+    let mut hub = Hub::new(demand.clone(), mount, calibration, actions);
+    hub.update_demand();
+    loop {
+        match hub.next_event(inbox) {
             Event::Client(id, event) => hub.on_client(id, event),
             Event::Link(event) => hub.on_link(event),
+            Event::Tick => hub.on_tick(hub.now()),
             Event::Shutdown => break,
         }
     }
@@ -102,9 +105,43 @@ struct Hub {
     calibration: PathBuf,
     latest: Option<Quat>,
     reference: Option<Reference>,
+    actions: Actions,
+    detector: Detector,
+    started: Instant,
 }
 
 impl Hub {
+    fn new(demand: Arc<Demand>, mount: Option<Mount>, calibration: PathBuf, actions: Actions) -> Self {
+        Self {
+            clients: HashMap::new(),
+            demand,
+            link: LinkState::Idle,
+            mount,
+            calibration,
+            latest: None,
+            reference: None,
+            actions,
+            detector: Detector::default(),
+            started: Instant::now(),
+        }
+    }
+
+    fn next_event(&self, inbox: &Receiver<Event>) -> Event {
+        if self.link == LinkState::Streaming {
+            match inbox.recv_timeout(TICK) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => Event::Tick,
+                Err(RecvTimeoutError::Disconnected) => Event::Shutdown,
+            }
+        } else {
+            inbox.recv().unwrap_or(Event::Shutdown)
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
     fn on_client(&mut self, id: ClientId, event: ClientEvent) {
         match event {
             ClientEvent::Opened(outbox) => {
@@ -136,6 +173,7 @@ impl Hub {
                 return Ok(Message::Status {
                     link: self.link,
                     watchers: self.watchers(),
+                    gestures: self.actions.len(),
                     calibrated: self.mount.is_some(),
                 });
             }
@@ -149,6 +187,7 @@ impl Hub {
                 let mount = Mount::calibrate(ahead, down)?;
                 config::save_calibration(&self.calibration, mount)?;
                 self.mount = Some(mount);
+                self.detector.reset();
                 self.center(ahead);
             }
         }
@@ -162,26 +201,39 @@ impl Hub {
                     // The buds pick a new heading on every start, so the old center is useless.
                     self.latest = None;
                     self.reference = None;
+                    self.detector.reset();
                 }
                 if state != self.link {
                     self.link = state;
                     self.broadcast(&Message::Link { state });
                 }
             }
-            LinkEvent::Orientation(q) => {
-                self.latest = Some(q);
-                let reference = match self.reference {
-                    Some(reference) => reference,
-                    None => self.center(q),
-                };
-                self.broadcast(&Message::Pose {
-                    angles: reference.angles(q),
-                    q: reference.relative(q),
-                    raw: q,
-                });
-            }
+            LinkEvent::Orientation(q) => self.on_orientation(self.now(), q),
         }
         self.update_demand();
+    }
+
+    fn on_orientation(&mut self, t: f64, q: Quat) {
+        self.latest = Some(q);
+        let reference = match self.reference {
+            Some(reference) => reference,
+            None => self.center(q),
+        };
+        let gesture = self.detector.push(t, q, self.mount.unwrap_or_default());
+        self.broadcast(&Message::Pose { angles: reference.angles(q), q: reference.relative(q), raw: q });
+        self.on_gesture(gesture);
+    }
+
+    fn on_tick(&mut self, t: f64) {
+        let gesture = self.detector.tick(t, self.mount.unwrap_or_default());
+        self.on_gesture(gesture);
+    }
+
+    fn on_gesture(&mut self, gesture: Option<Gesture>) {
+        if let Some(name) = gesture {
+            self.broadcast(&Message::Gesture { name });
+            self.actions.run(name);
+        }
     }
 
     fn center(&mut self, ahead: Quat) -> Reference {
@@ -193,7 +245,7 @@ impl Hub {
     }
 
     fn update_demand(&self) {
-        self.demand.set_streaming(self.watchers() > 0);
+        self.demand.set_streaming(self.watchers() > 0 || self.actions.len() > 0);
     }
 
     fn broadcast(&mut self, message: &Message) {

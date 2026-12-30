@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::gesture::Gesture;
 use crate::link::LinkState;
 use crate::pose::{Angles, Quat};
 
@@ -31,12 +32,16 @@ pub enum Message {
         /// As sent by the buds.
         raw: Quat,
     },
+    Gesture {
+        name: Gesture,
+    },
     Link {
         state: LinkState,
     },
     Status {
         link: LinkState,
         watchers: usize,
+        gestures: usize,
         calibrated: bool,
     },
     Ok,
