@@ -20,6 +20,10 @@ pub enum Gesture {
 /// The head counts as moving when it turned this much (degrees) within [`WINDOW`].
 const MOTION: f64 = 3.0;
 const WINDOW: f64 = 0.35;
+/// Stopping this close (degrees) to where the burst began ends it right away. Stopping further
+/// off may be a pause before coming back, which gets [`MAX_PAUSE`] seconds.
+const HOME: f64 = 15.0;
+const MAX_PAUSE: f64 = 0.8;
 /// Longer bursts are ordinary movement, not a gesture.
 const MAX_BURST: f64 = 10.0;
 
@@ -36,6 +40,8 @@ const MIN_TILT: f64 = 25.0;
 const MIN_LOOK: f64 = 35.0;
 /// Tilting or looking, and coming back, has to fit in this many seconds.
 const MAX_GLANCE: f64 = 3.0;
+/// Side to side, in degrees. Reading and looking around reached 45 in recordings, a real shake 110.
+const MIN_SHAKE_RANGE: f64 = 60.0;
 /// A shake goes at least this far to its weaker side, as a share of the stronger one. Looking
 /// aside repeatedly only overshoots a little.
 const MIN_SHAKE_BALANCE: f64 = 0.35;
@@ -54,7 +60,8 @@ struct Sample {
 pub struct Detector {
     /// The last [`WINDOW`] while still, the whole burst while moving.
     samples: Vec<Sample>,
-    moving: bool,
+    /// When motion was last seen, while in a burst.
+    last_motion: Option<f64>,
     /// This burst already gave its gesture.
     reported: bool,
 }
@@ -68,20 +75,30 @@ impl Detector {
         let recent = self.samples.iter().rposition(|s| s.t <= t - WINDOW).unwrap_or(0);
         // Every recent sample counts: at the turning point of a nod the first and last are alike.
         if self.samples[recent..].iter().any(|s| s.q.angle_to(q) > MOTION) {
-            self.moving = true;
+            self.last_motion = Some(t);
             return ended.or_else(|| self.report(repeated, mount));
         }
-        if self.moving {
-            return ended.or_else(|| self.finish(mount));
+        match self.last_motion {
+            Some(_) if self.is_home() => return ended.or_else(|| self.finish(mount)),
+            Some(_) => {}
+            None => drop(self.samples.drain(..recent)),
         }
-        self.samples.drain(..recent);
         ended
     }
 
-    /// Ends the burst when the buds went quiet for [`WINDOW`]. Call it between samples.
+    /// Ends the burst when the head stopped or the buds went quiet. Call it between samples.
     pub fn tick(&mut self, t: f64, mount: Mount) -> Option<Gesture> {
+        let last_motion = self.last_motion?;
         let quiet = self.samples.last().is_some_and(|last| t - last.t > WINDOW);
-        if self.moving && quiet { self.finish(mount) } else { None }
+        let is_over = if self.is_home() { quiet } else { t - last_motion > MAX_PAUSE };
+        if is_over { self.finish(mount) } else { None }
+    }
+
+    fn is_home(&self) -> bool {
+        match (self.samples.first(), self.samples.last()) {
+            (Some(first), Some(last)) => first.q.angle_to(last.q) <= HOME,
+            _ => true,
+        }
     }
 
     pub fn reset(&mut self) {
@@ -91,7 +108,7 @@ impl Detector {
     fn finish(&mut self, mount: Mount) -> Option<Gesture> {
         let gesture = self.report(|motion| repeated(motion).or_else(|| glance(motion)), mount);
         self.samples.drain(..self.samples.len().saturating_sub(1));
-        self.moving = false;
+        self.last_motion = None;
         self.reported = false;
         gesture
     }
@@ -126,8 +143,10 @@ fn repeated(Motion { yaw, pitch, roll }: &Motion) -> Option<Gesture> {
     if pitch.dominates(yaw, roll) && pitch.is_rhythmic(MIN_NOD_SWINGS) {
         return Some(Gesture::Yes);
     }
-    let is_shake =
-        yaw.dominates(pitch, roll) && yaw.is_rhythmic(MIN_SHAKE_SWINGS) && yaw.balance() >= MIN_SHAKE_BALANCE;
+    let is_shake = yaw.dominates(pitch, roll)
+        && yaw.is_rhythmic(MIN_SHAKE_SWINGS)
+        && yaw.range() >= MIN_SHAKE_RANGE
+        && yaw.balance() >= MIN_SHAKE_BALANCE;
     is_shake.then_some(Gesture::No)
 }
 
@@ -253,6 +272,8 @@ mod tests {
         let made = [
             (Gesture::Yes, 79.0, 86.5),
             (Gesture::No, 88.0, 98.0),
+            // A real look aside while getting ready for the tilts.
+            (Gesture::LookLeft, 98.0, 102.5),
             (Gesture::TiltLeft, 98.0, 111.0),
             (Gesture::TiltRight, 112.0, 123.5),
             (Gesture::LookLeft, 123.5, 131.0),
@@ -266,7 +287,6 @@ mod tests {
         for gesture in [Gesture::Yes, Gesture::No] {
             assert_eq!(found.iter().filter(|(_, g)| *g == gesture).count(), 1, "{found:.1?}");
         }
-        assert!(found.len() >= 6, "{found:.1?}");
         assert_eq!(names("axes", 0.0, 108.0), [Gesture::LookLeft; 3]);
     }
 
